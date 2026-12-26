@@ -1,0 +1,172 @@
+name: Build Android AAR (arm32)
+
+on:
+  push:
+    branches:
+      - 4.7.2-adreno3xx-arm32
+    paths:
+      - "drivers/gles3/**"
+      - ".github/workflows/build-android-aar.yml"
+  workflow_dispatch:
+    inputs:
+      disable_3d:
+        description: "Set disable_3d=yes"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-aar-arm32:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Python and SCons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SCons
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install scons==4.10.1
+          scons --version
+
+      - name: Ensure Android SDK and NDK 29.0.14206865
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses >/dev/null || true
+          PACKAGES=()
+          if [ ! -d "${SDK_ROOT}/ndk/29.0.14206865" ]; then
+            PACKAGES+=("ndk;29.0.14206865")
+          fi
+          if [ ! -d "${SDK_ROOT}/platforms/android-36" ]; then
+            PACKAGES+=("platforms;android-36")
+          fi
+          if [ ! -d "${SDK_ROOT}/build-tools/36.1.0" ]; then
+            PACKAGES+=("build-tools;36.1.0")
+          fi
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            "${SDKMANAGER}" "${PACKAGES[@]}"
+          fi
+          echo "ANDROID_NDK_ROOT=${SDK_ROOT}/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Restore SCons cache
+        uses: actions/cache@v4
+        with:
+          path: .scons_cache
+          key: android-arm32-adreno3xx-${{ hashFiles('SConstruct', 'platform/android/detect.py') }}-${{ github.sha }}
+          restore-keys: |
+            android-arm32-adreno3xx-${{ hashFiles('SConstruct', 'platform/android/detect.py') }}-
+            android-arm32-adreno3xx-
+
+      - name: Build libgodot_android.so (arm32, template_release)
+        run: |
+          set -euo pipefail
+          rm -rf editor
+          DISABLE_3D_FLAG="disable_3d=no"
+          if [ "${{ inputs.disable_3d }}" = "true" ]; then
+            DISABLE_3D_FLAG="disable_3d=yes"
+          fi
+          scons -j"$(nproc)" \
+            platform=android \
+            target=template_release \
+            arch=arm32 \
+            ndk_platform=android-24 \
+            opengl3=yes \
+            vulkan=no \
+            swappy=no \
+            debug_symbols=no \
+            lto=none \
+            deprecated=yes \
+            "${DISABLE_3D_FLAG}" \
+            module_text_server_fb_enabled=yes \
+            module_text_server_adv_enabled=no \
+            module_gdscript_enabled=yes \
+            module_webp_enabled=yes \
+            module_ogg_enabled=yes \
+            module_vorbis_enabled=yes \
+            module_mbedtls_enabled=yes \
+            module_freetype_enabled=yes \
+            module_svg_enabled=yes \
+            module_jpg_enabled=yes \
+            module_regex_enabled=yes \
+            module_zip_enabled=yes \
+            module_godot_physics_2d_enabled=yes \
+            module_navigation_2d_enabled=yes \
+            module_websocket_enabled=yes \
+            module_multiplayer_enabled=yes \
+            module_openxr_enabled=no \
+            module_mobile_vr_enabled=no \
+            module_webxr_enabled=no \
+            module_gltf_enabled=no \
+            module_fbx_enabled=no \
+            module_jolt_physics_enabled=no \
+            module_csg_enabled=no \
+            module_gridmap_enabled=no \
+            module_theora_enabled=no \
+            module_mp3_enabled=no \
+            module_mono_enabled=no \
+            module_lightmapper_rd_enabled=no \
+            module_raycast_enabled=no \
+            module_vhacd_enabled=no \
+            module_xatlas_unwrap_enabled=no \
+            module_meshoptimizer_enabled=no \
+            module_enet_enabled=no \
+            module_webrtc_enabled=no \
+            module_upnp_enabled=no \
+            module_camera_enabled=no \
+            module_betsy_enabled=no \
+            module_cvtt_enabled=no \
+            module_etcpak_enabled=no \
+            module_astcenc_enabled=no \
+            module_bcdec_enabled=no \
+            module_ktx_enabled=no \
+            module_dds_enabled=no \
+            module_tinyexr_enabled=no \
+            module_hdr_enabled=no \
+            module_tga_enabled=no \
+            module_bmp_enabled=no \
+            module_msdfgen_enabled=no \
+            module_visual_shader_enabled=no \
+            module_interactive_music_enabled=no \
+            module_jsonrpc_enabled=no \
+            module_objectdb_profiler_enabled=no \
+            module_basis_universal_enabled=no \
+            cache_path="${PWD}/.scons_cache" \
+            redirect_build_objects=no
+          ls -lh platform/android/java/lib/libs/release/armeabi-v7a/
+
+      - name: Assemble godot-lib.template_release.aar
+        run: |
+          set -euo pipefail
+          cd platform/android/java
+          chmod +x gradlew
+          ./gradlew :lib:assembleTemplateRelease -x :lib:compileGodotNativeLibsTemplateReleaseArm64 --no-daemon
+          AAR="lib/build/outputs/aar/godot-lib.template_release.aar"
+          ls -lh "${AAR}"
+          unzip -l "${AAR}" | grep -E "libgodot_android\.so|libc\+\+_shared\.so"
+
+      - name: Upload AAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: godot-lib-template-release-arm32
+          path: platform/android/java/lib/build/outputs/aar/godot-lib.template_release.aar
+          retention-days: 7
+          if-no-files-found: error
